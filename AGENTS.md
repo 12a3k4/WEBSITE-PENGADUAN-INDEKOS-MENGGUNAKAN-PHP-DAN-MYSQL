@@ -43,7 +43,7 @@ When two instructions conflict, resolve strictly in this order:
    4. Obtain Human PIC / technical-owner re-approval.
    5. Update `SPEC.md`, `CONTRACT.md`, and `PLAN.md`.
    6. Notify affected contributors and repeat affected stages.
-6. **Skill Supply-Chain Guard:** Ban `npx skills find`, ban fetching live external rules at runtime (e.g., `web-design-guidelines` MUST use the locally pinned checklist), and ban executing unverified remote scripts.
+6. **Skill & CI Supply-Chain Guard:** Ban `npx skills find`, ban fetching live external rules at runtime (e.g., `web-design-guidelines` MUST use the locally pinned checklist), and ban executing unverified remote scripts. In `.github/workflows/*.yml`, pin every `uses:` action to an immutable 40-char commit SHA (`# vX.Y.Z`), pass `${{ github.* }}` values exclusively via step `env:` (never direct interpolation in `run:`), and pin security CLI versions.
 
 ---
 
@@ -74,7 +74,7 @@ Apply on **every** stage (full detail in [`.agents/skills/ponytail/SKILL.md`](.a
 | **2. Tech Plan** | Dev / Tech Lead | Architecture, reuse, DB/API design, 8 concurrency controls, overlapping-branch conflict check, ordered steps tagged `[parallel-safe]` / `[depends-on: #N]`, test & mandatory E2E strategy, Expand-and-Contract DB migration, backup & rollback plan. Isolate workspace (`<PIC>_<what-is-done>` from `dev`). | Isolated branch/worktree + `docs/tasks/<id>/PLAN.md` (`APPROVED`; + Design/Arch/Sec/Perf for L/XL) |
 | **3. Implement** | Dev / AI | Ponytail + TDD (`RED -> GREEN -> REFACTOR`) + Systematic Debugging + Formal Change Control + PHP/MySQL/Docker/Web-Design skills + Conventional Commits v1.0.0. Code/config commits reset Stages 4–5 to `STALE`. | Atomic commits pushed + `HANDOFF.md` updated |
 | **4. Verify & CI** | QA / CI / AI | Fresh evidence (`verification-before-completion`), risk-based CI/CD gates green on merge candidate SHA, **Mandatory Playwright E2E** on critical workflows (auth, authz, core complaints, approvals, data changes, FE/BE flows, RBAC). | Green GitHub Actions CI + test/E2E/security artifacts + `HANDOFF.md` links |
-| **5. Review** | Reviewer / TL | Fresh-context **9-area review** (Reqs/Contracts, Design/Changes, Existing Code, Callers/Deps, Config, DB, Security, Testing, CI/CD + `shortcut:` & Decisions ledger). Separate Blocking / Advisory / Optional. Unified **R1–R4 escalation** (R1–2 fix & re-verify, R3 reassess, R4 escalate to Human PIC; stop on repeated identical finding; Change Control on req/arch conflict). | PR review verdict CLEAN (0 Blocking) |
+| **5. Review** | Reviewer / TL | Fresh-context **9-area review** (Reqs/Contracts, Design/Changes, Existing Code, Callers/Deps, Config, DB, Security, Testing, CI/CD + `shortcut:` & Decisions ledger). On solo repos, run Stage 5 in a fresh session/subagent posting verdict on PR (never auto-approve/merge). Separate Blocking / Advisory / Optional. Unified **R1–R4 escalation** (R1–2 fix & re-verify, R3 reassess, R4 escalate to Human PIC; stop on repeated identical finding; Change Control on req/arch conflict). | PR review verdict CLEAN (0 Blocking) |
 | **6. Merge & Release** | Human PIC / Release Owner | Separate Merge vs. Production Deployment. Readiness, backup, DB migration, BE->FE order, rollback plan, deploy approval. Manual PR merge + manual `vX.Y.Z` tag. | Manual Merge + Deploy Approval + Tag |
 | **7. Post-Release** | DevOps / QA | Critical smoke tests, availability/health/DB checks, logs/error/perf monitoring, rollback trigger if needed, record outcome. | Recorded production validation outcome |
 
@@ -109,12 +109,12 @@ Git worktrees isolate directories, **not** logical conflicts across shared files
 
 ## 7. Commits, SemVer 2.0.0 & 3-Layer Enforcement
 
-- **Conventional Commits v1.0.0** — format `<type>[scope][!]: <imperative subject>` using strictly the 11 standard types: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`. Zero PII/secrets in commit messages.
+- **Conventional Commits v1.0.0** — format `<type>[scope][!]: <imperative subject>` using strictly the 11 standard types: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`. Validated on both commit subjects and PR titles (protects Squash & Merge history). Zero PII/secrets in commit messages.
 - **SemVer 2.0.0 Mapping:** `!` / `BREAKING CHANGE` -> **MAJOR**, `feat:` -> **MINOR**, `fix:` -> **PATCH**. AI recommends version bump only; humans create `vX.Y.Z` tags manually.
 - **3-Layer Enforcement:**
   - **Layer 1:** `AGENTS.md` + `.agents/skills/*/SKILL.md` (guides AI/dev behavior).
   - **Layer 2:** `.githooks/` (`pre-commit`, `commit-msg`, `pre-push`) — activate with `git config core.hooksPath .githooks`. Early local feedback only (bypassable via `--no-verify`; **NOT** final compliance authority).
-  - **Layer 3 (Authoritative):** GitHub Actions (`.github/workflows/ci.yml`) + GitHub Branch Protection Rules on `main` & `dev` (see `docs/BRANCH_PROTECTION.md`).
+  - **Layer 3 (Authoritative):** GitHub Actions (`.github/workflows/ci.yml`) + GitHub Repository Rulesets on `main` & `dev` (see `docs/BRANCH_PROTECTION.md`).
 
 ---
 

@@ -41,6 +41,7 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
           HEAD_REF: ${{ github.head_ref }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         shell: bash
@@ -70,7 +71,13 @@ jobs:
             fi
           fi
 
-          # 2. Validate Conventional Commits v1.0.0 across PR commits
+          # 2. Validate PR title against Conventional Commits v1.0.0 (protects Squash & Merge history)
+          if ! printf '%s\n' "$PR_TITLE" | grep -Eq '^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9._/-]+\))?!?: [^ ].*$'; then
+            echo "::error::PR title violates Conventional Commits v1.0.0: '${PR_TITLE}'"
+            exit 1
+          fi
+
+          # 3. Validate Conventional Commits v1.0.0 across PR commits
           invalid=0
           while IFS= read -r sha; do
             subject="$(git log -1 --format=%s "$sha")"
@@ -86,7 +93,7 @@ jobs:
           if [ "$invalid" -ne 0 ]; then
             exit 1
           fi
-          echo "OK: Branch flow and Conventional Commits verified."
+          echo "OK: Branch flow, PR title, and Conventional Commits verified."
 
   php-quality:
     name: PHP 8.2 Lint & Tests
@@ -200,7 +207,7 @@ jobs:
 
       - name: Install Semgrep
         shell: bash
-        run: python3 -m pip install --quiet semgrep
+        run: python3 -m pip install --quiet semgrep==1.190.0
 
       - name: Run Semgrep baseline-aware blocking scan & full inventory
         env:
@@ -328,6 +335,7 @@ jobs:
             if [ "$EVENT_NAME" = "pull_request" ]; then
               changed_api="$(git diff --name-only "${PR_BASE_SHA}..${PR_HEAD_SHA}" -- 'api/' || true)"
               if [ -n "$changed_api" ]; then
+                # shortcut: warning-only when api/ changes without Playwright suite until initial E2E suite merges to dev, upgrade to ::error:: + exit 1 in the first Playwright setup PR
                 echo "::warning::Critical app files under api/ changed without a Playwright E2E suite configured yet. Per AGENTS.md Stage 4, Playwright E2E is MANDATORY for critical workflows before release."
               else
                 echo "INFO: No Playwright suite yet and no api/ app files changed."
