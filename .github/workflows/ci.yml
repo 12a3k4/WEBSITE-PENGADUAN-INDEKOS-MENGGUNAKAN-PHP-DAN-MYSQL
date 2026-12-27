@@ -1,0 +1,334 @@
+name: CI Quality & Security Gates
+
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [dev, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  governance:
+    name: Governance & Branch Policy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check forbidden secret/env files in repo
+        shell: bash
+        run: |
+          set -euo pipefail
+          forbidden="$(git ls-files | grep -E '(^|/)\.env(\..+)?$|\.(pem|key|p12|pfx)$' | grep -vE '(^|/)\.env\.example$' || true)"
+          if [ -n "$forbidden" ]; then
+            echo "::error::Forbidden secret or .env files tracked in git:"
+            echo "$forbidden"
+            exit 1
+          fi
+          echo "OK: No forbidden .env or private key files tracked."
+
+      - name: Validate PR branch flow & Conventional Commits v1.0.0
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          base_ref="${{ github.base_ref }}"
+          head_ref="${{ github.head_ref }}"
+          base_sha="${{ github.event.pull_request.base.sha }}"
+          head_sha="${{ github.event.pull_request.head.sha }}"
+
+          echo "PR flow: ${head_ref} -> ${base_ref}"
+
+          # 1. Standardized main/dev/hotfix branch flow
+          if [ "$base_ref" = "main" ]; then
+            if [ "$head_ref" != "dev" ] && ! echo "$head_ref" | grep -Eq '^[A-Za-z0-9-]+_hotfix-[A-Za-z0-9._-]+$'; then
+              echo "::error::PRs into 'main' must come from 'dev' (release) or '<PIC>_hotfix-<slug>' (hotfix). Got: '$head_ref'."
+              exit 1
+            fi
+          elif [ "$base_ref" = "dev" ]; then
+            if [ "$head_ref" != "main" ]; then
+              if ! echo "$head_ref" | grep -Eq '^[A-Za-z0-9-]+_[A-Za-z0-9._-]+$'; then
+                echo "::error::PRs into 'dev' must use branch name '<PIC>_<what-is-done>' (or back-merge from 'main'). Got: '$head_ref'."
+                exit 1
+              fi
+              pic_prefix="$(echo "$head_ref" | cut -d'_' -f1 | tr '[:upper:]' '[:lower:]')"
+              case "$pic_prefix" in
+                ai|bot|agent|assistant|claude|gemini|gpt|codex|copilot)
+                  echo "::error::Branch PIC prefix '$pic_prefix' cannot be an AI/bot identifier. Use a Human PIC."
+                  exit 1
+                  ;;
+              esac
+            fi
+          fi
+
+          # 2. Validate Conventional Commits v1.0.0 across PR commits
+          invalid=0
+          while IFS= read -r sha; do
+            subject="$(git log -1 --format=%s "$sha")"
+            if echo "$subject" | grep -Eq '^(Merge (branch|pull request|remote-tracking branch) |Revert ")'; then
+              continue
+            fi
+            if ! echo "$subject" | grep -Eq '^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9._/-]+\))?!?: [^ ].*$'; then
+              echo "::error::Commit $sha violates Conventional Commits v1.0.0: '$subject'"
+              invalid=1
+            fi
+          done < <(git rev-list "${base_sha}..${head_sha}")
+
+          if [ "$invalid" -ne 0 ]; then
+            exit 1
+          fi
+          echo "OK: Branch flow and Conventional Commits verified."
+
+  php-quality:
+    name: PHP 8.2 Lint & Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup PHP 8.2
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          extensions: mysqli, mbstring, fileinfo
+          tools: composer:v2
+
+      - name: Run PHP syntax check (php -l)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ci-reports
+          failed=0
+          while IFS= read -r -d '' file; do
+            if php -l "$file" >> ci-reports/php-lint.log 2>&1; then
+              echo "PASS: $file"
+            else
+              echo "::error file=${file}::PHP syntax error in ${file}"
+              failed=1
+            fi
+          done < <(find . -path './vendor' -prune -o -name '*.php' -print0)
+          cat ci-reports/php-lint.log
+          exit $failed
+
+      - name: Run Composer validation & PHPUnit (if configured)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f composer.json ]; then
+            composer validate --strict
+            composer install --no-interaction --prefer-dist
+            if [ -x vendor/bin/phpunit ]; then
+              vendor/bin/phpunit --log-junit ci-reports/phpunit-junit.xml
+            else
+              echo "INFO: composer.json present, no phpunit binary configured yet."
+            fi
+          else
+            echo "INFO: No composer.json yet; PHP syntax lint completed."
+          fi
+
+      - name: Upload PHP quality artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: php-quality-report
+          path: ci-reports/
+          if-no-files-found: ignore
+
+  secret-scan:
+    name: Secret Scan (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run Gitleaks on changed commits
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ci-reports
+          ZERO_SHA="0000000000000000000000000000000000000000"
+
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            LOG_OPTS="${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+            docker run --rm -v "${{ github.workspace }}:/repo" ghcr.io/gitleaks/gitleaks:v8.21.2 \
+              detect --source=/repo --log-opts="${LOG_OPTS}" \
+              --report-format=json --report-path=/repo/ci-reports/gitleaks-report.json --redact
+          elif [ "${{ github.event_name }}" = "push" ] && [ "${{ github.event.before }}" != "$ZERO_SHA" ]; then
+            LOG_OPTS="${{ github.event.before }}..${{ github.sha }}"
+            docker run --rm -v "${{ github.workspace }}:/repo" ghcr.io/gitleaks/gitleaks:v8.21.2 \
+              detect --source=/repo --log-opts="${LOG_OPTS}" \
+              --report-format=json --report-path=/repo/ci-reports/gitleaks-report.json --redact
+          else
+            docker run --rm -v "${{ github.workspace }}:/repo" ghcr.io/gitleaks/gitleaks:v8.21.2 \
+              detect --source=/repo --no-git \
+              --report-format=json --report-path=/repo/ci-reports/gitleaks-report.json --redact
+          fi
+
+      - name: Upload Gitleaks report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gitleaks-report
+          path: ci-reports/gitleaks-report.json
+          if-no-files-found: ignore
+
+  sast:
+    name: SAST Security Scan (Semgrep)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Semgrep
+        shell: bash
+        run: python3 -m pip install --quiet semgrep
+
+      - name: Run Semgrep baseline-aware blocking scan & full inventory
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ci-reports
+          ZERO_SHA="0000000000000000000000000000000000000000"
+
+          # Full repository security inventory (authoritative artifact for tracking legacy remediation)
+          semgrep scan --config p/php --config p/owasp-top-ten --config p/dockerfile \
+            --json --output ci-reports/semgrep-full-report.json || true
+
+          # Blocking gate: zero NEW security findings introduced by PR or push diff
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            semgrep scan --config p/php --config p/owasp-top-ten --config p/dockerfile \
+              --baseline-commit "${{ github.event.pull_request.base.sha }}" \
+              --error --json --output ci-reports/semgrep-diff-report.json
+          elif [ "${{ github.event_name }}" = "push" ] && [ "${{ github.event.before }}" != "$ZERO_SHA" ]; then
+            semgrep scan --config p/php --config p/owasp-top-ten --config p/dockerfile \
+              --baseline-commit "${{ github.event.before }}" \
+              --error --json --output ci-reports/semgrep-diff-report.json
+          else
+            echo "INFO: Initial/manual run — full inventory captured in ci-reports/semgrep-full-report.json."
+          fi
+
+      - name: Upload Semgrep security artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: semgrep-reports
+          path: ci-reports/semgrep-*.json
+          if-no-files-found: ignore
+
+  container-security:
+    name: Container Build & Trivy Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check if Dockerfile exists
+        id: check_docker
+        shell: bash
+        run: |
+          if [ -f Dockerfile ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "INFO: No Dockerfile on this branch yet; skipping container build & Trivy scan."
+          fi
+
+      - name: Build Docker image
+        if: steps.check_docker.outputs.exists == 'true'
+        shell: bash
+        run: docker build -t pengaduan-kos:ci .
+
+      - name: Run Trivy image vulnerability scan (CRITICAL/HIGH)
+        if: steps.check_docker.outputs.exists == 'true'
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: pengaduan-kos:ci
+          format: json
+          output: trivy-report.json
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '1'
+
+      - name: Upload Trivy report artifact
+        if: always() && steps.check_docker.outputs.exists == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-report
+          path: trivy-report.json
+          if-no-files-found: ignore
+
+  e2e-and-node-audit:
+    name: Node Audit & Mandatory Playwright E2E
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run npm audit (when package-lock.json exists)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f package-lock.json ]; then
+            npm ci
+            npm audit --audit-level=high
+          else
+            echo "INFO: No package-lock.json yet; skipping npm audit."
+          fi
+
+      - name: Run Mandatory Playwright E2E Suite (when configured)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f playwright.config.ts ] || [ -f playwright.config.js ] || [ -f playwright.config.mjs ]; then
+            npx playwright install --with-deps chromium
+            if [ -f docker-compose.yml ]; then
+              docker compose up -d --build
+              trap 'docker compose down -v' EXIT
+              for i in $(seq 1 30); do
+                if curl -fsS http://localhost:8080/ >/dev/null 2>&1; then break; fi
+                sleep 2
+              done
+            fi
+            npx playwright test
+          else
+            if [ "${{ github.event_name }}" = "pull_request" ]; then
+              changed_api="$(git diff --name-only "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}" -- 'api/' || true)"
+              if [ -n "$changed_api" ]; then
+                echo "::warning::Critical app files under api/ changed without a Playwright E2E suite configured yet. Per AGENTS.md Stage 4, Playwright E2E is MANDATORY for critical workflows before release."
+              else
+                echo "INFO: No Playwright suite yet and no api/ app files changed."
+              fi
+            else
+              echo "INFO: No Playwright suite configured yet."
+            fi
+          fi
+
+      - name: Upload Playwright E2E artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-e2e-report
+          path: |
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore

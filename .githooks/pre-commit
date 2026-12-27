@@ -1,0 +1,88 @@
+#!/bin/sh
+# Layer 2 Local Git Hook: pre-commit
+# Early local feedback ONLY (not final compliance authority; Layer 3 GitHub Actions & branch protection are authoritative).
+
+set -u
+
+branch="$(git symbolic-ref --short HEAD 2>/dev/null || echo "")"
+
+# 1. Block direct commits on protected branches (main & dev)
+if [ "$branch" = "main" ] || [ "$branch" = "dev" ]; then
+  echo "[BLOCKED] Direct commits to protected branch '$branch' are forbidden."
+  echo "Create an isolated branch instead:"
+  echo "  - Feature/task: git checkout -b <PIC>_<what-is-done> dev"
+  echo "  - Hotfix:       git checkout -b <PIC>_hotfix-<slug> main"
+  exit 1
+fi
+
+# 2. Validate branch naming convention & Human PIC guard (when on a named branch)
+if [ -n "$branch" ]; then
+  if ! echo "$branch" | grep -Eq '^[A-Za-z0-9-]+_[A-Za-z0-9._-]+$'; then
+    echo "[BLOCKED] Branch '$branch' does not match required naming convention:"
+    echo "  - Development: <PIC>_<what-is-done> (branched from dev)"
+    echo "  - Hotfix:      <PIC>_hotfix-<slug>  (branched from main)"
+    exit 1
+  fi
+
+  pic_prefix="$(echo "$branch" | cut -d'_' -f1 | tr '[:upper:]' '[:lower:]')"
+  case "$pic_prefix" in
+    ai|bot|agent|assistant|claude|gemini|gpt|codex|copilot)
+      echo "[BLOCKED] Branch PIC prefix '$pic_prefix' cannot be an AI/bot identifier. Use a Human PIC."
+      exit 1
+      ;;
+  esac
+fi
+
+# 3. Block staged secret / .env / private key files
+staged_files="$(git diff --cached --name-only --diff-filter=ACM)"
+if [ -n "$staged_files" ]; then
+  echo "$staged_files" | while IFS= read -r file; do
+    base="$(basename "$file")"
+    case "$base" in
+      .env|.env.*)
+        if [ "$base" != ".env.example" ]; then
+          echo "[BLOCKED] Secret/environment file staged: $file"
+          exit 1
+        fi
+        ;;
+      *.pem|*.key|*.p12|*.pfx|id_rsa|id_ed25519)
+        echo "[BLOCKED] Private key/certificate file staged: $file"
+        exit 1
+        ;;
+    esac
+  done || exit 1
+fi
+
+# 4. Scan staged added lines for high-confidence secret patterns (excluding hook scripts themselves)
+secret_hits="$(git diff --cached -U0 -- . ':!.githooks/*' | grep -E '^\+' | grep -Ev '^\+\+\+' | grep -En '(-----BEGIN [A-Z ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})' || true)"
+if [ -n "$secret_hits" ]; then
+  echo "[BLOCKED] Potential secret/credential detected in staged diff:"
+  echo "$secret_hits"
+  echo "Remove secrets and use environment variables instead."
+  exit 1
+fi
+
+# 5. PHP syntax check (php -l) on staged PHP files
+staged_php="$(git diff --cached --name-only --diff-filter=ACM -- '*.php')"
+if [ -n "$staged_php" ]; then
+  PHP_BIN=""
+  if command -v php >/dev/null 2>&1; then
+    PHP_BIN="$(command -v php)"
+  elif [ -x "/c/xampp/php/php.exe" ]; then
+    PHP_BIN="/c/xampp/php/php.exe"
+  fi
+
+  if [ -n "$PHP_BIN" ]; then
+    echo "$staged_php" | while IFS= read -r php_file; do
+      if ! "$PHP_BIN" -l "$php_file" >/dev/null 2>&1; then
+        echo "[BLOCKED] PHP syntax error in: $php_file"
+        "$PHP_BIN" -l "$php_file"
+        exit 1
+      fi
+    done || exit 1
+  else
+    echo "[WARN] 'php' binary not found in PATH; skipping local php -l (will run in GitHub Actions CI)."
+  fi
+fi
+
+exit 0

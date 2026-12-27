@@ -1,0 +1,4 @@
+# Enforce LF line endings for shell scripts and Git hooks (prevents CRLF breakage on Windows Git Bash)
+.githooks/* text eol=lf
+*.sh text eol=lf
+.github/workflows/*.yml text eol=lf

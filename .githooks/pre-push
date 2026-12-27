@@ -1,0 +1,27 @@
+#!/bin/sh
+# Layer 2 Local Git Hook: pre-push
+# Blocks direct pushes to protected branches 'main' and 'dev'.
+
+set -u
+
+zero_sha="0000000000000000000000000000000000000000"
+origin_main_sha="$(git rev-parse refs/remotes/origin/main 2>/dev/null || echo "")"
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  if [ "$remote_ref" = "refs/heads/main" ]; then
+    echo "[BLOCKED] Direct push to protected branch 'main' is forbidden. Open an approved PR from 'dev' or '<PIC>_hotfix-<slug>'."
+    exit 1
+  fi
+
+  if [ "$remote_ref" = "refs/heads/dev" ]; then
+    # Allow one-time initial bootstrap of origin/dev when it does not exist yet and matches origin/main exactly
+    if [ "$remote_sha" = "$zero_sha" ] && [ -n "$origin_main_sha" ] && [ "$local_sha" = "$origin_main_sha" ]; then
+      echo "[INFO] Allowing one-time bootstrap push of initial 'dev' branch matching 'origin/main'."
+      continue
+    fi
+    echo "[BLOCKED] Direct push to protected branch 'dev' is forbidden. Open an approved PR from '<PIC>_<what-is-done>'."
+    exit 1
+  fi
+done
+
+exit 0

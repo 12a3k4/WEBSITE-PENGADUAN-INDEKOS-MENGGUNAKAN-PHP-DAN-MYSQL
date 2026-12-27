@@ -1,0 +1,49 @@
+#!/bin/sh
+# Layer 2 Local Git Hook: commit-msg
+# Enforces Conventional Commits v1.0.0 (11 standard types) & basic secret/PII hygiene.
+
+set -u
+
+msg_file="$1"
+first_line="$(grep -v '^#' "$msg_file" | head -n 1 | tr -d '\r')"
+
+if [ -z "$first_line" ]; then
+  echo "[BLOCKED] Commit message cannot be empty."
+  exit 1
+fi
+
+# Allow standard Git merge/revert messages
+if echo "$first_line" | grep -Eq '^(Merge (branch|pull request|remote-tracking branch) |Revert ")'; then
+  exit 0
+fi
+
+# Enforce Conventional Commits v1.0.0 (11 types -> SemVer 2.0.0)
+if ! echo "$first_line" | grep -Eq '^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9._/-]+\))?!?: [^ ].*$'; then
+  echo "[BLOCKED] Commit message does not follow Conventional Commits v1.0.0."
+  echo "  Got:      $first_line"
+  echo "  Expected: <type>[optional (scope)][!]: <imperative subject>"
+  echo "  Types:    feat | fix | docs | style | refactor | perf | test | build | ci | chore | revert"
+  echo "  Example:  fix(auth): enforce session check on status update endpoint"
+  exit 1
+fi
+
+# Reject trailing period on subject line
+if echo "$first_line" | grep -Eq '\.$'; then
+  echo "[BLOCKED] Commit subject must not end with a period: $first_line"
+  exit 1
+fi
+
+# Warn if subject exceeds 72 characters
+subject_len="$(printf '%s' "$first_line" | wc -c)"
+if [ "$subject_len" -gt 72 ]; then
+  echo "[WARN] Commit subject is ${subject_len} chars (recommended <= 72)."
+fi
+
+# Block obvious secrets or credentials inside commit message
+full_msg="$(grep -v '^#' "$msg_file" | tr -d '\r')"
+if echo "$full_msg" | grep -Eiq '(-----BEGIN [A-Z ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{20,}|(password|passwd|api_key|secret)[[:space:]]*=[[:space:]]*[^[:space:]]+)'; then
+  echo "[BLOCKED] Commit message appears to contain a secret or credential. Remove all secrets/PII."
+  exit 1
+fi
+
+exit 0
