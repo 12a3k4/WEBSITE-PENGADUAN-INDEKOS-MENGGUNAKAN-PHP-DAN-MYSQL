@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -38,32 +38,32 @@ jobs:
 
       - name: Validate PR branch flow & Conventional Commits v1.0.0
         if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         shell: bash
         run: |
           set -euo pipefail
-          base_ref="${{ github.base_ref }}"
-          head_ref="${{ github.head_ref }}"
-          base_sha="${{ github.event.pull_request.base.sha }}"
-          head_sha="${{ github.event.pull_request.head.sha }}"
-
-          echo "PR flow: ${head_ref} -> ${base_ref}"
+          echo "PR flow: ${HEAD_REF} -> ${BASE_REF}"
 
           # 1. Standardized main/dev/hotfix branch flow
-          if [ "$base_ref" = "main" ]; then
-            if [ "$head_ref" != "dev" ] && ! echo "$head_ref" | grep -Eq '^[A-Za-z0-9-]+_hotfix-[A-Za-z0-9._-]+$'; then
-              echo "::error::PRs into 'main' must come from 'dev' (release) or '<PIC>_hotfix-<slug>' (hotfix). Got: '$head_ref'."
+          if [ "$BASE_REF" = "main" ]; then
+            if [ "$HEAD_REF" != "dev" ] && ! printf '%s\n' "$HEAD_REF" | grep -Eq '^[A-Za-z0-9-]+_hotfix-[A-Za-z0-9._-]+$'; then
+              echo "::error::PRs into 'main' must come from 'dev' (release) or '<PIC>_hotfix-<slug>' (hotfix). Got: '${HEAD_REF}'."
               exit 1
             fi
-          elif [ "$base_ref" = "dev" ]; then
-            if [ "$head_ref" != "main" ]; then
-              if ! echo "$head_ref" | grep -Eq '^[A-Za-z0-9-]+_[A-Za-z0-9._-]+$'; then
-                echo "::error::PRs into 'dev' must use branch name '<PIC>_<what-is-done>' (or back-merge from 'main'). Got: '$head_ref'."
+          elif [ "$BASE_REF" = "dev" ]; then
+            if [ "$HEAD_REF" != "main" ]; then
+              if ! printf '%s\n' "$HEAD_REF" | grep -Eq '^[A-Za-z0-9-]+_[A-Za-z0-9._-]+$'; then
+                echo "::error::PRs into 'dev' must use branch name '<PIC>_<what-is-done>' (or back-merge from 'main'). Got: '${HEAD_REF}'."
                 exit 1
               fi
-              pic_prefix="$(echo "$head_ref" | cut -d'_' -f1 | tr '[:upper:]' '[:lower:]')"
+              pic_prefix="$(printf '%s\n' "$HEAD_REF" | cut -d'_' -f1 | tr '[:upper:]' '[:lower:]')"
               case "$pic_prefix" in
                 ai|bot|agent|assistant|claude|gemini|gpt|codex|copilot)
-                  echo "::error::Branch PIC prefix '$pic_prefix' cannot be an AI/bot identifier. Use a Human PIC."
+                  echo "::error::Branch PIC prefix '${pic_prefix}' cannot be an AI/bot identifier. Use a Human PIC."
                   exit 1
                   ;;
               esac
@@ -74,14 +74,14 @@ jobs:
           invalid=0
           while IFS= read -r sha; do
             subject="$(git log -1 --format=%s "$sha")"
-            if echo "$subject" | grep -Eq '^(Merge (branch|pull request|remote-tracking branch) |Revert ")'; then
+            if printf '%s\n' "$subject" | grep -Eq '^(Merge (branch|pull request|remote-tracking branch) |Revert ")'; then
               continue
             fi
-            if ! echo "$subject" | grep -Eq '^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9._/-]+\))?!?: [^ ].*$'; then
-              echo "::error::Commit $sha violates Conventional Commits v1.0.0: '$subject'"
+            if ! printf '%s\n' "$subject" | grep -Eq '^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9._/-]+\))?!?: [^ ].*$'; then
+              echo "::error::Commit ${sha} violates Conventional Commits v1.0.0: '${subject}'"
               invalid=1
             fi
-          done < <(git rev-list "${base_sha}..${head_sha}")
+          done < <(git rev-list "${BASE_SHA}..${HEAD_SHA}")
 
           if [ "$invalid" -ne 0 ]; then
             exit 1
@@ -93,10 +93,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup PHP 8.2
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.2'
           extensions: mysqli, mbstring, fileinfo
@@ -137,7 +137,7 @@ jobs:
 
       - name: Upload PHP quality artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: php-quality-report
           path: ci-reports/
@@ -148,36 +148,42 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
       - name: Run Gitleaks on changed commits
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          CURRENT_SHA: ${{ github.sha }}
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p ci-reports
           ZERO_SHA="0000000000000000000000000000000000000000"
 
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            LOG_OPTS="${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
-            docker run --rm -v "${{ github.workspace }}:/repo" ghcr.io/gitleaks/gitleaks:v8.21.2 \
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            LOG_OPTS="${PR_BASE_SHA}..${PR_HEAD_SHA}"
+            docker run --rm -v "${GITHUB_WORKSPACE}:/repo" ghcr.io/gitleaks/gitleaks:v8.21.2 \
               detect --source=/repo --log-opts="${LOG_OPTS}" \
               --report-format=json --report-path=/repo/ci-reports/gitleaks-report.json --redact
-          elif [ "${{ github.event_name }}" = "push" ] && [ "${{ github.event.before }}" != "$ZERO_SHA" ]; then
-            LOG_OPTS="${{ github.event.before }}..${{ github.sha }}"
-            docker run --rm -v "${{ github.workspace }}:/repo" ghcr.io/gitleaks/gitleaks:v8.21.2 \
+          elif [ "$EVENT_NAME" = "push" ] && [ "$PUSH_BEFORE_SHA" != "$ZERO_SHA" ]; then
+            LOG_OPTS="${PUSH_BEFORE_SHA}..${CURRENT_SHA}"
+            docker run --rm -v "${GITHUB_WORKSPACE}:/repo" ghcr.io/gitleaks/gitleaks:v8.21.2 \
               detect --source=/repo --log-opts="${LOG_OPTS}" \
               --report-format=json --report-path=/repo/ci-reports/gitleaks-report.json --redact
           else
-            docker run --rm -v "${{ github.workspace }}:/repo" ghcr.io/gitleaks/gitleaks:v8.21.2 \
+            docker run --rm -v "${GITHUB_WORKSPACE}:/repo" ghcr.io/gitleaks/gitleaks:v8.21.2 \
               detect --source=/repo --no-git \
               --report-format=json --report-path=/repo/ci-reports/gitleaks-report.json --redact
           fi
 
       - name: Upload Gitleaks report artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gitleaks-report
           path: ci-reports/gitleaks-report.json
@@ -188,7 +194,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -197,6 +203,10 @@ jobs:
         run: python3 -m pip install --quiet semgrep
 
       - name: Run Semgrep baseline-aware blocking scan & full inventory
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
         shell: bash
         run: |
           set -euo pipefail
@@ -208,13 +218,13 @@ jobs:
             --json --output ci-reports/semgrep-full-report.json || true
 
           # Blocking gate: zero NEW security findings introduced by PR or push diff
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
+          if [ "$EVENT_NAME" = "pull_request" ]; then
             semgrep scan --config p/php --config p/owasp-top-ten --config p/dockerfile \
-              --baseline-commit "${{ github.event.pull_request.base.sha }}" \
+              --baseline-commit "$PR_BASE_SHA" \
               --error --json --output ci-reports/semgrep-diff-report.json
-          elif [ "${{ github.event_name }}" = "push" ] && [ "${{ github.event.before }}" != "$ZERO_SHA" ]; then
+          elif [ "$EVENT_NAME" = "push" ] && [ "$PUSH_BEFORE_SHA" != "$ZERO_SHA" ]; then
             semgrep scan --config p/php --config p/owasp-top-ten --config p/dockerfile \
-              --baseline-commit "${{ github.event.before }}" \
+              --baseline-commit "$PUSH_BEFORE_SHA" \
               --error --json --output ci-reports/semgrep-diff-report.json
           else
             echo "INFO: Initial/manual run — full inventory captured in ci-reports/semgrep-full-report.json."
@@ -222,7 +232,7 @@ jobs:
 
       - name: Upload Semgrep security artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: semgrep-reports
           path: ci-reports/semgrep-*.json
@@ -233,7 +243,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Check if Dockerfile exists
         id: check_docker
@@ -253,7 +263,7 @@ jobs:
 
       - name: Run Trivy image vulnerability scan (CRITICAL/HIGH)
         if: steps.check_docker.outputs.exists == 'true'
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: pengaduan-kos:ci
           format: json
@@ -264,7 +274,7 @@ jobs:
 
       - name: Upload Trivy report artifact
         if: always() && steps.check_docker.outputs.exists == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: trivy-report
           path: trivy-report.json
@@ -275,14 +285,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '20'
+          node-version: '22'
 
       - name: Run npm audit (when package-lock.json exists)
         shell: bash
@@ -296,6 +306,10 @@ jobs:
           fi
 
       - name: Run Mandatory Playwright E2E Suite (when configured)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         shell: bash
         run: |
           set -euo pipefail
@@ -311,8 +325,8 @@ jobs:
             fi
             npx playwright test
           else
-            if [ "${{ github.event_name }}" = "pull_request" ]; then
-              changed_api="$(git diff --name-only "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}" -- 'api/' || true)"
+            if [ "$EVENT_NAME" = "pull_request" ]; then
+              changed_api="$(git diff --name-only "${PR_BASE_SHA}..${PR_HEAD_SHA}" -- 'api/' || true)"
               if [ -n "$changed_api" ]; then
                 echo "::warning::Critical app files under api/ changed without a Playwright E2E suite configured yet. Per AGENTS.md Stage 4, Playwright E2E is MANDATORY for critical workflows before release."
               else
@@ -325,7 +339,7 @@ jobs:
 
       - name: Upload Playwright E2E artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: playwright-e2e-report
           path: |
